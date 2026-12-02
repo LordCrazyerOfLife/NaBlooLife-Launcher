@@ -1,0 +1,50 @@
+# NaBlooLife Launcher
+
+An Android app in the style of Aliucord Manager / Morphe Manager, for NaBlooLife:
+
+- **Home**: shows the installed game, checks the `latest` release of the game repo, downloads and installs or updates the APK.
+- **Mods**: a list of mods with switches (Strudel, Hydra, NaBlooLife-in-NaBlooLife, Scratch built in; add your own `.js` from a file or a link).
+- **Patch**: builds a copy of the game APK with the switched-on mods baked in, renames its package so it installs **next to** the normal game (own saves,
+  your normal game untouched), signs it, and opens the installer.
+- **Play**: runs the game inside the launcher with the switched-on mods injected on every start. Nothing to install.
+- **Settings**: game repository and tag, game address, an optional extra mod list (`catalog.json`).
+
+## How patching works
+`patcher/` is plain Java (no Android classes), so it is tested on a PC and then compiled into the app.
+
+1. Opens the APK as a zip and copies every entry **without recompressing** (a 200 MB APK is rewritten in a few seconds), keeping stored files 4-byte aligned like zipalign.
+2. Adds each mod as `assets/public/mods/NAME.js` and a `<script src="/mods/NAME.js">` line before `</body>` in `assets/public/game.html`.
+3. Renames the package with same-length string swaps inside the binary `AndroidManifest.xml` and `resources.arsc`
+   (`com.nabloolife.overhaul` becomes `com.nabloolife.overhaux`; class names are left alone).
+4. Signs with apksig (v1 + v2 + v3). The key is `android-overlay/assets/launcher-patch.p12`, so a later patch can update an earlier patched app.
+
+Tested on the real game APK: the result verifies under v1, v2 and v3, `unzip -t` is clean, no stored entry is misaligned, the manifest shows the new package
+with `com.nabloolife.overhaul.MainActivity` intact, `game.html` carries the script tags, and the mods are present.
+Run it yourself on a PC: `npm run patcher:build`, then
+`java -cp patcher/build/classes:patcher/lib/apksig-8.5.2.jar com.nabloolife.launcher.patch.PatchTool in.apk out.apk keystore.p12 password alias mod1.js mod2.js`.
+
+## Layout
+```
+www/                 the screens (plain HTML/CSS/JS) + bundled mods (www/mods) + catalog.json
+android-overlay/     the native half: LauncherPlugin (download, patch, install, launch), PlayerActivity (mods player), ModStore,
+                     manifest + gradle changes (apply.py), file paths, the patch signing key
+patcher/             the APK patcher (plain Java) and the apksig jar
+tools/ui-test.js     runs the screens against a fake plugin (node tools/ui-test.js)
+tools/make-icons.py  the app icon
+.github/workflows/   builds the app (Capacitor + Gradle), signs it, publishes it to the "latest" release
+```
+
+## Build
+Push to a GitHub repo. The workflow compiles the patcher, runs the screen tests, creates the Android project (`cap add android`),
+applies `android-overlay/apply.py`, builds, signs and uploads `NaBlooLife-Launcher.apk` as an artifact and to the `latest` release.
+If the repo has the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` (same as the game repo) the app is signed with that key;
+otherwise with a throw-away key (it works, but an update then needs an uninstall first).
+
+## Things to know
+- Installing needs the "Install unknown apps" permission for the launcher. The first install asks for it and opens the settings screen.
+- The patched copy is a separate app. Its saves are separate from the normal game, from the Play tab, and from the browser.
+- Turning "Install next to the normal game" off keeps the original package name: Android then refuses the install until the normal game is uninstalled
+  (which erases its saves), because the signing key differs.
+- The Play tab loads the game from its website (default `https://www.nabloolife.com/game.html`), so it needs the internet.
+- Mods run with full access to the game. Only add ones you trust.
+- The native code has been type-checked against the Android 13 libraries and Capacitor 6, but only runs on a phone. The first CI run is the first real build.

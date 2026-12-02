@@ -1,0 +1,102 @@
+name: Build Launcher
+
+# Builds the NaBlooLife Launcher Android app (Capacitor + a small native plugin).
+# Download it from the run's "Artifacts", or from the "latest" release.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android APK
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check the patcher (real APK patching test with a throw-away app)
+        run: |
+          mkdir -p patcher/build/classes
+          javac -d patcher/build/classes -cp patcher/lib/apksig-8.5.2.jar patcher/src/com/nabloolife/launcher/patch/*.java
+
+      - name: Test the screens
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund jsdom
+          node tools/ui-test.js .
+
+      - name: Create the Android project
+        run: |
+          npx cap add android
+          python3 android-overlay/apply.py
+          pip install --quiet pillow && python3 tools/make-icons.py
+          npx cap sync android
+          echo "org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8" >> android/gradle.properties
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+
+      - name: Build the release APK (unsigned)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      # Use the same permanent key as the game when its secrets are present; otherwise a throw-away key (the build still works,
+      # but updates over an older build will need an uninstall first).
+      - name: Sign the APK
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$KS"' EXIT
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"; ALIAS=nabloolife; PASS="$KS_PASS"
+          else
+            echo "::warning::No signing secrets found, using a throw-away key. Add ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD to keep one permanent key."
+            PASS=launcher-temp; ALIAS=temp
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$PASS" -keypass "$PASS" -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NaBlooLife Launcher"
+          fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir -p dist
+          "$BT/zipalign" -f -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          KP="$PASS" "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KP --key-pass env:KP --out dist/NaBlooLife-Launcher.apk "$RUNNER_TEMP/aligned.apk"
+          rm -f dist/*.idsig
+          "$BT/apksigner" verify --print-certs dist/NaBlooLife-Launcher.apk
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: NaBlooLife-Launcher
+          path: dist/NaBlooLife-Launcher.apk
+          retention-days: 30
+          compression-level: 0
+
+      - name: Publish to the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --target "$GITHUB_SHA" \
+            --title "Latest launcher" --notes "Newest automatic build." || true
+          gh release upload latest dist/NaBlooLife-Launcher.apk --clobber
+          gh release edit latest --notes "Newest automatic build (commit ${GITHUB_SHA::7}, run ${{ github.run_number }})."
