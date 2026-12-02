@@ -1,5 +1,10 @@
 /* NaBlooLife Launcher — the interface. The heavy work (downloads, patching and signing, installing, the mod player) is done by the
  * native "Launcher" plugin; this file only decides what to ask it and shows the results. */
+// If anything in this file throws, say so on screen instead of leaving a blank page.
+window.addEventListener("error", (e) => {
+  const m = document.getElementById("main");
+  if (m && !m.children.length) m.innerHTML = '<div class="notice">The launcher hit an error: ' + String(e.message || e).replace(/[<&]/g, " ") + "</div>";
+});
 (() => {
   "use strict";
   const VERSION = "1.0.0";
@@ -23,10 +28,12 @@
   };
 
   // ---- the native plugin (a stand-in lets the screens be opened in a normal browser) ----------------------------------
-  const native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  // Capacitor's native bridge (no bundler here) offers nativePromise(plugin, method, options) and addListener(plugin, event, callback).
+  const cap = window.Capacitor;
+  const native = !!(cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform() && typeof cap.nativePromise === "function");
   const none = () => Promise.reject(new Error("Open this in the launcher app on your phone."));
   const L = native
-    ? window.Capacitor.registerPlugin("Launcher")
+    ? new Proxy({}, { get: (_, method) => (method === "addListener" ? (event, cb) => cap.addListener("Launcher", event, cb) : (options) => cap.nativePromise("Launcher", method, options || {})) })
     : { getInstalled: () => Promise.resolve({ installed: false }), fileInfo: () => Promise.resolve({ exists: false }), listFiles: () => Promise.resolve({ files: [] }),
         freeSpace: () => Promise.resolve({ free: 5e10, total: 1e11 }), addListener: () => ({ remove() {} }),
         download: none, patch: none, install: none, launch: none, uninstall: none, deleteFile: () => Promise.resolve(), saveMod: () => Promise.resolve(),

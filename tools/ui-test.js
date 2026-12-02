@@ -23,7 +23,8 @@ async function boot(opts = {}) {
     addListener: (n, f) => { (listeners[n] = listeners[n] || []).push(f); return { remove() {} }; },
   };
   const LATEST = { size: 191797657 };
-  w.Capacitor = { isNativePlatform: () => true, registerPlugin: () => plugin };
+  // the same surface the real Android bridge gives a page without a bundler
+  w.Capacitor = { isNativePlatform: () => true, nativePromise: (p, m, o) => (p === "Launcher" && typeof plugin[m] === "function" ? plugin[m](o) : Promise.reject(new Error("no such method " + m))), addListener: (p, e, cb) => plugin.addListener(e, cb) };
   const fetches = [];
   w.fetch = async (u) => {
     fetches.push(String(u));
@@ -136,6 +137,13 @@ async function boot(opts = {}) {
   dom.window.fetch = async (u) => (u === "catalog.json" ? { ok: true, json: async () => ({ mods: [] }) } : { ok: false, status: 404, json: async () => ({}) });
   const sc = dom.window.document.createElement("script"); sc.textContent = fs.readFileSync(path.join(www, "app.js"), "utf8"); dom.window.document.body.appendChild(sc); await wait(150);
   ok(/Preview in a browser/.test(dom.window.document.querySelector("#main").textContent), "browser preview: explains that installing needs the app");
+
+  // a script error must not leave a blank page
+  const dom2 = new JSDOM(fs.readFileSync(path.join(www, "index.html"), "utf8").replace(/<script src="app.js"><\/script>/, ""), { runScripts: "dangerously", url: "https://localhost/" });
+  dom2.window.Capacitor = { isNativePlatform: () => true, nativePromise: () => { throw new Error("bridge exploded"); }, addListener: () => {} };
+  dom2.window.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+  const s2 = dom2.window.document.createElement("script"); s2.textContent = fs.readFileSync(path.join(www, "app.js"), "utf8"); dom2.window.document.body.appendChild(s2); await wait(200);
+  ok(dom2.window.document.querySelector("#main").children.length > 0, "a failing bridge still shows something on screen");
 
   console.log(fails ? `\n${fails} FAILED` : "\nall passed");
   process.exit(fails ? 1 : 0);
