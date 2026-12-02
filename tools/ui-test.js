@@ -12,8 +12,8 @@ async function boot(opts = {}) {
   const state = Object.assign({ official: { installed: false }, patched: { installed: false }, files: [], free: 5e10, failDownload: false, failPatch: false }, opts);
   const fs_ = state.shared = Object.assign({ access: false, exists: true, config: new Map(), saves: new Map() }, opts.shared || {});
   const plugin = {
-    sharedStatus: async () => ({ access: fs_.access, root: "/storage/emulated/0/NaBlooLife", exists: fs_.exists }),
-    requestSharedAccess: async () => { calls.push(["requestSharedAccess"]); },
+    sharedStatus: async (o) => { (state.statusCalls = state.statusCalls || []).push(o && o.pkg); return { pkg: o && o.pkg, installed: fs_.installed !== false, supported: fs_.supported !== false, access: fs_.access, root: o && o.pkg, exists: fs_.exists }; },
+    requestSharedAccess: async (o) => { calls.push(["requestSharedAccess", o && o.pkg]); },
     sharedList: async () => ({ config: [...fs_.config].map(([name, v]) => ({ name, size: v.length, modified: 1 })), saves: [...fs_.saves].map(([name, v]) => ({ name, size: v.length, modified: 1, head: v.slice(0, 6000) })) }),
     sharedRead: async ({ kind, name }) => { const m = kind === "save" ? fs_.saves : fs_.config; return { value: m.has(name) ? m.get(name) : null }; },
     sharedWrite: async ({ kind, name, value }) => { (kind === "save" ? fs_.saves : fs_.config).set(name, value); calls.push(["sharedWrite", kind, name]); },
@@ -145,10 +145,16 @@ async function boot(opts = {}) {
   const life = (id, first, age, dead) => JSON.stringify({ nbl: 1, meta: { id, summary: { id, first, last: "Smith", age, country: "FR", dead, savedAt: 1700000000000 }, savedAt: 1 }, root: { $r: 0 }, objs: [{ $o: { id: id } }] });
   t = await boot();
   t.click('[data-tab="data"]'); await wait(60);
-  ok(/All files access/.test(t.text()) && !!t.d.querySelector("[data-act=allow-files]"), "data: without access it explains and offers 'Allow file access'");
-  t.click("[data-act=allow-files]"); await wait(20); ok(t.calls.some((c) => c[0] === "requestSharedAccess"), "data: Allow opens the permission screen");
-  t = await boot({ shared: { access: true, exists: false } }); t.click('[data-tab="data"]'); await wait(60);
-  ok(/Waiting for the game/.test(t.text()), "data: with access but no game folder yet it says to open the game once");
+  ok(/manage NaBlooLife saves and settings/.test(t.text()) && !/All files access/.test(t.text()) && !!t.d.querySelector("[data-act=allow-files]"), "data: without access it explains the game-files permission (no 'All files access')");
+  t.click("[data-act=allow-files]"); await wait(20); ok(t.calls.some((c) => c[0] === "requestSharedAccess" && c[1] === "com.nabloolife.overhaul"), "data: Allow asks for the normal game's permission");
+  t = await boot({ shared: { installed: false } }); t.click('[data-tab="data"]'); await wait(60); ok(/Install the game first/.test(t.text()), "data: says to install the game when it isn't");
+  t = await boot({ official: { installed: true, lastUpdate: 1 }, shared: { supported: false } }); t.click('[data-tab="data"]'); await wait(60); ok(/Update the game/.test(t.text()), "data: says to update an old game build that can't share its files");
+  t = await boot({ official: { installed: true, lastUpdate: 1 }, patched: { installed: true }, shared: { access: false } }); t.click('[data-tab="data"]'); await wait(60);
+  ok(!!t.d.querySelector('[data-act=target][data-t=copy]') && /Which game/.test(t.text()), "data: with both installed you pick which game's files");
+  t.calls.length = 0; t.click('[data-act=target][data-t=copy]'); await wait(60); t.click("[data-act=allow-files]"); await wait(20);
+  ok((t.state.statusCalls || []).includes("com.nabloolife.overhaux") && t.calls.some((c) => c[0] === "requestSharedAccess" && c[1] === "com.nabloolife.overhaux"), "data: choosing the patched copy asks for that copy's permission");
+  t = await boot({ shared: { access: true } }); t.click('[data-tab="data"]'); await wait(60);
+  ok(/No saved lives yet/.test(t.text()) && t.d.querySelectorAll("[data-pack]").length > 0, "data: with access but nothing saved yet the lists are simply empty");
 
   const sh = { access: true, exists: true, config: new Map([["modloader-enabled", '{"black-market":false}'], ["bitlifepp-lives-index", JSON.stringify([{ id: "L1", first: "Ana" }, { id: "L2", first: "Bo" }])], ["modloader-custom-sources", JSON.stringify([{ kind: "file", id: "custom:abc", name: "Someone's mod", code64: "YQ==", on: true }])], ["fl-era", "1800s"]]),
     saves: new Map([["L1", life("L1", "Ana", 31, false)], ["L2", life("L2", "Bo", 80, true)]]) };

@@ -6,7 +6,7 @@ An Android app in the style of Aliucord Manager / Morphe Manager, for NaBlooLife
 - **Mods**: a list of mods with switches (Strudel, Hydra, NaBlooLife-in-NaBlooLife, Scratch built in; add your own `.js` from a file or a link).
 - **Patch**: builds a copy of the game APK with the switched-on mods baked in, renames its package so it installs **next to** the normal game (own saves,
   your normal game untouched), signs it, and opens the installer.
-- **Data**: the game's own files, in the shared `NaBlooLife` folder (needs the game's file-storage build and "All files access"): switch **content packs and game mods** on or off, add the launcher's mods **into the game**, list, import and delete **saved lives**, back everything up, and open any setting file to edit it.
+- **Data**: the game's own files (needs the game's file-storage build; you allow access once in a normal Android prompt, no storage permission): switch **content packs and game mods** on or off, add the launcher's mods **into the game**, list, import and delete **saved lives**, back everything up, and open any setting file to edit it.
 - **Play**: runs the game inside the launcher with the switched-on mods injected on every start. Nothing to install.
 - **Settings**: game repository and tag, game address, an optional extra mod list (`catalog.json`).
 
@@ -41,12 +41,16 @@ applies `android-overlay/apply.py`, builds, signs and uploads `NaBlooLife-Launch
 If the repo has the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` (same as the game repo) the app is signed with that key;
 otherwise with a throw-away key (it works, but an update then needs an uninstall first).
 
-## The shared folder (Data tab)
-With the file-storage build of the game, the game keeps its data as plain files in `/storage/emulated/0/NaBlooLife/`:
-`config/KEY.json` (one per setting, exactly the value the game wrote, for example `modloader-enabled` holds which packs are on) and
-`saves/ID.json` (one per saved life). Both apps need "All files access". The launcher edits those files in the game's own formats
-(`modloader-enabled`, `modloader-custom-sources` with base64 UTF-8 code, `bitlifepp-lives-index`) and always reads a file before changing it,
-so nothing the game or you changed in the meantime is overwritten. Change things while the game is closed.
+## The game's files (Data tab)
+The file-storage build of the game keeps its data as plain files in its own private folder:
+`config/KEY.json` (one per setting, exactly the value the game wrote; `modloader-enabled` holds which packs are on) and
+`saves/ID.json` (one per saved life). The game shares them through a content provider, `content://PACKAGE.nbl/...`, guarded by the
+permission `PACKAGE.FILES`. Android asks you once: "Allow NaBlooLife Launcher to manage NaBlooLife saves and settings?". No storage
+permission is involved and no other app can read the files. When both the normal game and the patched copy are installed, the Data tab
+lets you pick which one to manage (the patcher renames the provider and its permission too, so each copy is separate).
+The launcher edits the files in the game's own formats (`modloader-enabled`, `modloader-custom-sources` with base64 UTF-8 code,
+`bitlifepp-lives-index`) and always reads a file before changing it, so nothing the game or you changed meanwhile is lost.
+Backups go to the launcher's own folder (`Android/data/com.nabloolife.launcher/files/backups/`). Change things while the game is closed.
 `tools/gen-packs.mjs ../NaBlooLife-Overhaul` rebuilds `www/packs.json` (the list of packs and game mods) from the game's source.
 
 ## Things to know

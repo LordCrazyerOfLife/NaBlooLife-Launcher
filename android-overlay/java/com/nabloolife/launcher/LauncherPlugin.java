@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.provider.Settings;
+import android.os.Bundle;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
@@ -260,91 +261,125 @@ public class LauncherPlugin extends Plugin {
     call.resolve();
   }
 
-  // ---- the shared NaBlooLife folder (the game keeps settings and saves there; see the game's storage-shim.js) --------------
-  private static boolean sharedAllowed() { return Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager(); }
+  // ---- the game's files, through its NblProvider (no storage permission: you allow it in a normal Android prompt) ------------
+  // content://PACKAGE.nbl/config/KEY and /saves/ID, guarded by the permission PACKAGE.FILES that the game defines.
+  private static Uri fileUri(String pkg, String kind, String name) {
+    return new Uri.Builder().scheme("content").authority(pkg + ".nbl").appendPath("save".equals(kind) ? "saves" : "config").appendPath(name).build();
+  }
 
-  private static File sharedRoot() { return new File(Environment.getExternalStorageDirectory(), "NaBlooLife"); }
+  private boolean permDefined(String pkg) {
+    try { ctx().getPackageManager().getPermissionInfo(pkg + ".FILES", 0); return true; } catch (PackageManager.NameNotFoundException e) { return false; }
+  }
+
+  private boolean granted(String pkg) { return ctx().checkSelfPermission(pkg + ".FILES") == PackageManager.PERMISSION_GRANTED; }
+
+  private static String pkgOf(PluginCall call) { return call.getString("pkg", "com.nabloolife.overhaul"); }
 
   @PluginMethod
   public void sharedStatus(PluginCall call) {
+    String pkg = pkgOf(call);
     JSObject r = new JSObject();
-    File root = sharedRoot();
-    r.put("access", sharedAllowed());
-    r.put("root", root.getAbsolutePath());
-    r.put("exists", new File(root, "config").isDirectory() || new File(root, "saves").isDirectory());
+    boolean installed;
+    try { ctx().getPackageManager().getPackageInfo(pkg, 0); installed = true; } catch (PackageManager.NameNotFoundException e) { installed = false; }
+    r.put("pkg", pkg);
+    r.put("installed", installed);
+    r.put("supported", installed && permDefined(pkg));     // false for a game build without file storage
+    r.put("access", installed && permDefined(pkg) && granted(pkg));
+    r.put("root", pkg);
+    r.put("exists", true);
     call.resolve(r);
   }
 
   @PluginMethod
   public void requestSharedAccess(PluginCall call) {
-    if (Build.VERSION.SDK_INT < 30) { call.reject("Needs Android 11 or newer."); return; }
-    Intent i;
-    try { i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + ctx().getPackageName())); ctx().startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-    catch (Exception e) { i = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION); ctx().startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+    String pkg = pkgOf(call);
+    if (!permDefined(pkg)) { call.reject("This version of the game can't share its files yet. Update the game first."); return; }
+    if (granted(pkg)) { call.resolve(); return; }
+    getBridge().getActivity().requestPermissions(new String[] { pkg + ".FILES" }, 4711);   // the screen checks again when you come back
     call.resolve();
   }
 
-  private NblStorage shared(PluginCall call) {
-    if (!sharedAllowed()) { call.reject("Allow file access for the launcher first."); return null; }
-    return new NblStorage(sharedRoot());
+  private Bundle providerCall(PluginCall call, String method, Bundle extras) {
+    String pkg = pkgOf(call);
+    if (!granted(pkg)) { call.reject("Allow the launcher to manage NaBlooLife's saves and settings first."); return null; }
+    try {
+      return ctx().getContentResolver().call(Uri.parse("content://" + pkg + ".nbl"), method, null, extras);
+    } catch (Exception e) { call.reject("The game did not answer: " + e.getMessage()); return null; }
   }
 
-  private static JSArray infos(List<NblStorage.Info> l) {
+  private static JSArray infos(java.util.ArrayList<Bundle> l) {
     JSArray a = new JSArray();
-    for (NblStorage.Info i : l) { JSObject o = new JSObject(); o.put("name", i.name); o.put("size", i.size); o.put("modified", i.modified); if (i.head != null) o.put("head", i.head); a.put(o); }
+    if (l != null) for (Bundle b : l) { JSObject o = new JSObject(); o.put("name", b.getString("name")); o.put("size", b.getLong("size")); o.put("modified", b.getLong("modified")); if (b.containsKey("head")) o.put("head", b.getString("head")); a.put(o); }
     return a;
   }
 
   @PluginMethod
   public void sharedList(PluginCall call) {
-    NblStorage s = shared(call);
-    if (s == null) return;
+    Bundle b = providerCall(call, "list", null);
+    if (b == null) return;
     JSObject r = new JSObject();
-    r.put("config", infos(s.infoConfig()));
-    r.put("saves", infos(s.infoSaves(6000)));
-    r.put("root", s.root().getAbsolutePath());
+    r.put("config", infos(b.getParcelableArrayList("config")));
+    r.put("saves", infos(b.getParcelableArrayList("saves")));
+    r.put("root", pkgOf(call));
     call.resolve(r);
   }
 
   @PluginMethod
   public void sharedRead(PluginCall call) {
-    NblStorage s = shared(call);
-    if (s == null) return;
-    String v = "save".equals(call.getString("kind")) ? s.liveGet(call.getString("name")) : s.getItem(call.getString("name"));
+    String pkg = pkgOf(call);
+    if (!granted(pkg)) { call.reject("Allow the launcher to manage NaBlooLife's saves and settings first."); return; }
     JSObject r = new JSObject();
-    r.put("value", v);                       // null when the file does not exist
+    try (InputStream in = ctx().getContentResolver().openInputStream(fileUri(pkg, call.getString("kind"), call.getString("name")))) {
+      r.put("value", new String(ModStore.readAll(in), "UTF-8"));
+    } catch (java.io.FileNotFoundException e) {
+      r.put("value", JSObject.NULL);                         // the file does not exist
+    } catch (Exception e) { call.reject("Could not read the file: " + e.getMessage()); return; }
     call.resolve(r);
   }
 
   @PluginMethod
   public void sharedWrite(PluginCall call) {
-    NblStorage s = shared(call);
-    if (s == null) return;
-    try {
-      if ("save".equals(call.getString("kind"))) s.livePut(call.getString("name"), call.getString("value", ""));
-      else s.setItem(call.getString("name"), call.getString("value", ""));
-      call.resolve();
-    } catch (Exception e) { call.reject("Could not write the file: " + e.getMessage()); }
-  }
-
-  @PluginMethod
-  public void sharedDelete(PluginCall call) {
-    NblStorage s = shared(call);
-    if (s == null) return;
-    if ("save".equals(call.getString("kind"))) s.liveDelete(call.getString("name")); else s.removeItem(call.getString("name"));
+    String pkg = pkgOf(call);
+    if (!granted(pkg)) { call.reject("Allow the launcher to manage NaBlooLife's saves and settings first."); return; }
+    try (java.io.OutputStream o = ctx().getContentResolver().openOutputStream(fileUri(pkg, call.getString("kind"), call.getString("name")), "wt")) {
+      o.write(call.getString("value", "").getBytes("UTF-8"));
+    } catch (Exception e) { call.reject("Could not write the file: " + e.getMessage()); return; }
     call.resolve();
   }
 
   @PluginMethod
-  public void sharedBackup(PluginCall call) {
-    NblStorage s = shared(call);
-    if (s == null) return;
-    try {
-      String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
-      JSObject r = new JSObject();
-      r.put("name", s.backup(stamp));
-      r.put("path", new File(sharedRoot(), "backups/" + stamp).getAbsolutePath());
-      call.resolve(r);
-    } catch (Exception e) { call.reject("Backup failed: " + e.getMessage()); }
+  public void sharedDelete(PluginCall call) {
+    Bundle x = new Bundle(); x.putString("kind", call.getString("kind")); x.putString("name", call.getString("name"));
+    if (providerCall(call, "delete", x) != null) call.resolve();
+  }
+
+  /** Copies every setting and save into the launcher's own folder: Android/data/com.nabloolife.launcher/files/backups/STAMP */
+  @PluginMethod
+  public void sharedBackup(final PluginCall call) {
+    final String pkg = pkgOf(call);
+    final Bundle b = providerCall(call, "list", null);
+    if (b == null) return;
+    new Thread(() -> {
+      try {
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        File base = ctx().getExternalFilesDir("backups");
+        if (base == null) base = new File(ctx().getFilesDir(), "backups");
+        File dst = new File(base, stamp);
+        int n = 0;
+        for (String[] kind : new String[][] { { "config", "config" }, { "saves", "save" } }) {
+          java.util.ArrayList<Bundle> l = b.getParcelableArrayList(kind[0]);
+          if (l == null) continue;
+          File dir = new File(dst, kind[0]); dir.mkdirs();
+          for (Bundle f : l) {
+            try (InputStream in = ctx().getContentResolver().openInputStream(fileUri(pkg, kind[1], f.getString("name")));
+                 FileOutputStream o = new FileOutputStream(new File(dir, Uri.encode(f.getString("name")) + ".json"))) {
+              o.write(ModStore.readAll(in)); n++;
+            }
+          }
+        }
+        JSObject r = new JSObject(); r.put("name", stamp); r.put("path", dst.getAbsolutePath()); r.put("files", n);
+        call.resolve(r);
+      } catch (Exception e) { call.reject("Backup failed: " + e.getMessage()); }
+    }, "launcher-backup").start();
   }
 }

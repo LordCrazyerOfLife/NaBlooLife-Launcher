@@ -17,7 +17,7 @@ public final class PackageRename {
   private PackageRename() {}
 
   /** Names AGP builds from the application id. */
-  static final String[] SUFFIXES = { "", ".fileprovider", ".androidx-startup", ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" };
+  static final String[] SUFFIXES = { "", ".fileprovider", ".androidx-startup", ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION", ".nbl", ".FILES" };   // .nbl / .FILES: the game's file provider and its permission
 
   /** Same length as {@code pkg}, valid, and different. */
   public static String renamed(String pkg) {

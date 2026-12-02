@@ -94,15 +94,18 @@ window.addEventListener("error", (e) => {
     }
     return null;
   }
-  const cfgGet = async (key, dflt) => { const r = await L.sharedRead({ kind: "config", name: key }); if (r.value == null) return dflt; try { return JSON.parse(r.value); } catch (e) { return dflt; } };
-  const cfgSet = (key, val) => L.sharedWrite({ kind: "config", name: key, value: JSON.stringify(val) });
+  // which game's files: the normal app or the patched copy (both can be installed)
+  const sharedPkg = () => { const t = cfg().dataTarget; if (t === "copy") return PATCHED; if (t === "official") return OFFICIAL; return S.official.installed || !S.patched.installed ? OFFICIAL : PATCHED; };
+  const SH = (method, o) => L[method](Object.assign({ pkg: sharedPkg() }, o || {}));
+  const cfgGet = async (key, dflt) => { const r = await SH("sharedRead", { kind: "config", name: key }); if (r.value == null) return dflt; try { return JSON.parse(r.value); } catch (e) { return dflt; } };
+  const cfgSet = (key, val) => SH("sharedWrite", { kind: "config", name: key, value: JSON.stringify(val) });
   async function loadShared() {
     const sh = S.shared;
     try {
-      const st = await L.sharedStatus();
-      Object.assign(sh, { access: !!st.access, root: st.root || "", exists: !!st.exists, err: "" });
+      const st = await SH("sharedStatus");
+      Object.assign(sh, { access: !!st.access, root: st.root || "", exists: !!st.exists, installed: st.installed !== false, supported: st.supported !== false, pkg: st.pkg || sharedPkg(), err: "" });
       if (!sh.access) { sh.config = []; sh.saves = []; return; }
-      const l = await L.sharedList();
+      const l = await SH("sharedList");
       sh.config = l.config || [];
       sh.saves = (l.saves || []).map((f) => { const m = extractMeta(f.head) || {}; return { id: f.name, size: f.size, modified: f.modified, summary: m.summary || null }; });
       const en = await cfgGet("modloader-enabled", {}); sh.enabled = en && typeof en === "object" ? en : {};
@@ -264,20 +267,21 @@ window.addEventListener("error", (e) => {
   function dataTab() {
     const sh = S.shared;
     if (!native) return notice();
+    const both = S.official.installed && S.patched.installed;
+    const which = both ? `<div class="card"><h3>Which game</h3><div class="btns"><button class="btn ${sharedPkg() === OFFICIAL ? "" : "alt"}" data-act="target" data-t="official">Normal game</button><button class="btn ${sharedPkg() === PATCHED ? "" : "alt"}" data-act="target" data-t="copy">Patched copy</button></div></div>` : "";
+    if (!sh.installed) return which + `<div class="card"><h3>Install the game first</h3><p>The game keeps its saves and settings in its own files. Install it on the Home tab, then come back.</p></div>`;
+    if (!sh.supported) return which + `<div class="card"><h3>Update the game</h3><p>This version of the game keeps its data inside its web view, where the launcher can't reach it. The file-storage version shares it with the launcher once you allow it.</p></div>`;
     if (!sh.access) {
-      return `<div class="card"><h3>Shared folder</h3>
-        <p>The game keeps its saves and settings as plain files in a folder called <code>NaBlooLife</code> on your phone. Give the launcher “All files access” and it can edit them: switch content packs on or off, add mods to the game, and back up or manage your saved lives.</p>
-        <p class="small">This needs the game from the file-storage build. Folder: <code>${esc(sh.root || "NaBlooLife")}</code></p>
-        <div class="btns"><button class="btn" data-act="allow-files">Allow file access</button></div></div>`;
-    }
-    if (!sh.exists && !sh.config.length && !sh.saves.length) {
-      return `<div class="card"><h3>Waiting for the game</h3><p>The game has not made its <code>NaBlooLife</code> folder yet. Open the game once (the file-storage build) and come back. If it asks to use the shared folder, say Allow.</p><div class="btns"><button class="btn alt" data-act="reload-shared">Check again</button></div></div>`;
+      return which + `<div class="card"><h3>Game files</h3>
+        <p>The game keeps its saves and settings as files in its own private folder. Allow the launcher to manage them and it can switch content packs on or off, add mods to the game, and back up or manage your saved lives.</p>
+        <p class="small">Android will ask: “Allow NaBlooLife Launcher to manage NaBlooLife saves and settings?” No other app gets access, and no storage permission is needed.</p>
+        <div class="btns"><button class="btn" data-act="allow-files">Allow access</button></div></div>`;
     }
     const packs = S.packs, onCount = packs.filter((p) => isPackOn(p.id)).length;
     const games = S.catalog.filter((m) => m.bundled || m.file);
     const others = sh.sources.filter((x) => !String(x.id).startsWith("launcher:"));
     return (sh.err ? `<div class="notice">${esc(sh.err)}</div>` : "") + `
-    <div class="card"><h3>Shared folder</h3><p><code>${esc(sh.root)}</code></p>
+    ${which}<div class="card"><h3>Game files</h3><p>${sh.pkg === PATCHED ? "Patched copy" : "Normal game"} <code>${esc(sh.pkg)}</code></p>
       <p class="small">${sh.config.length} setting files · ${sh.saves.length} saved lives. Change things while the game is closed; it reads them when it starts.</p>
       <div class="btns"><button class="btn alt" data-act="backup">Back up everything</button><button class="btn alt" data-act="reload-shared">Refresh</button></div></div>
 
@@ -318,7 +322,7 @@ window.addEventListener("error", (e) => {
   }
   const delSave = (id) => queue(async () => {
     if (!confirm("Delete this life? It can't be undone. Back up first if you are unsure.")) return;
-    await L.sharedDelete({ kind: "save", name: id });
+    await SH("sharedDelete", { kind: "save", name: id });
     const idx = await cfgGet("bitlifepp-lives-index", []);
     if (Array.isArray(idx)) await cfgSet("bitlifepp-lives-index", idx.filter((x) => x && x.id !== id));
     await loadShared(); render(); toast("Deleted.");
@@ -328,12 +332,12 @@ window.addEventListener("error", (e) => {
     const id = j && (j.nbl === 1 ? j.meta && j.meta.id : j.id); const summary = j && (j.nbl === 1 ? j.meta && j.meta.summary : j.summary);
     if (id == null) throw new Error("That file does not look like a NaBlooLife save.");
     if (S.shared.saves.some((v) => v.id === String(id)) && !confirm("A life with this id is already saved. Replace it?")) return;
-    await L.sharedWrite({ kind: "save", name: String(id), value: text });
+    await SH("sharedWrite", { kind: "save", name: String(id), value: text });
     if (summary) { const idx = await cfgGet("bitlifepp-lives-index", []); const rest = (Array.isArray(idx) ? idx : []).filter((x) => x && x.id !== String(id)); rest.unshift(summary); await cfgSet("bitlifepp-lives-index", rest); }
     await loadShared(); render(); toast("Life imported.", "ok");
   });
   async function editFile(key) {
-    const r = await L.sharedRead({ kind: "config", name: key }); const value = r.value == null ? "" : r.value;
+    const r = await SH("sharedRead", { kind: "config", name: key }); const value = r.value == null ? "" : r.value;
     const big = value.length > 400000;
     const m = document.createElement("div"); m.className = "modal";
     m.innerHTML = `<div><h3>${esc(key)}</h3><p class="small">${big ? "This file is large, so it is shown read-only. " : "Edit the text, then Save. "}Change files only while the game is closed.</p><textarea spellcheck="false" ${big ? "readonly" : ""}></textarea>
@@ -344,8 +348,8 @@ window.addEventListener("error", (e) => {
       const a = e.target.closest("[data-m]"); if (!a && e.target !== m) return;
       const k = a ? a.dataset.m : "x";
       try {
-        if (k === "save") { await L.sharedWrite({ kind: "config", name: key, value: m.querySelector("textarea").value }); toast("Saved.", "ok"); }
-        if (k === "del") { if (!confirm("Delete this file? The game falls back to its default for this setting.")) return; await L.sharedDelete({ kind: "config", name: key }); toast("Deleted."); }
+        if (k === "save") { await SH("sharedWrite", { kind: "config", name: key, value: m.querySelector("textarea").value }); toast("Saved.", "ok"); }
+        if (k === "del") { if (!confirm("Delete this file? The game falls back to its default for this setting.")) return; await SH("sharedDelete", { kind: "config", name: key }); toast("Deleted."); }
       } catch (err) { return toast(err.message || String(err), "bad"); }
       m.remove(); if (k !== "x") { await loadShared(); render(); }
     });
@@ -377,9 +381,10 @@ window.addEventListener("error", (e) => {
     if (act === "play") return play(true);
     if (act === "play-plain") return play(false);
     if (act === "clear-cache") return L.deleteFile({}).then(() => refresh()).then(() => toast("Downloads deleted."));
-    if (act === "allow-files") return L.requestSharedAccess().catch((e) => toast(e.message, "bad"));
+    if (act === "allow-files") return SH("requestSharedAccess").catch((e) => toast(e.message, "bad"));
     if (act === "reload-shared") return loadShared().then(render);
-    if (act === "backup") return L.sharedBackup().then((r) => toast("Backed up to " + r.path, "ok")).catch((e) => toast(e.message || String(e), "bad"));
+    if (act === "target") { store.set("cfg", Object.assign({}, cfg(), { dataTarget: a.dataset.t })); return loadShared().then(render); }
+    if (act === "backup") return SH("sharedBackup").then((r) => toast("Backed up to " + r.path, "ok")).catch((e) => toast(e.message || String(e), "bad"));
     if (act === "packs-on" || act === "packs-off") { const on = act === "packs-on"; return setPacks((m) => S.packs.filter((p) => p.kind === "pack").forEach((p) => (m[p.id] = on))).then(render); }
     if (act === "rm-source") return setSources((l) => l.filter((x) => x.id !== a.dataset.id)).then(render);
     if (act === "del-save") return delSave(a.dataset.id);
