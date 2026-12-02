@@ -1,7 +1,7 @@
 // Runs the launcher screens in jsdom against a fake native plugin. Usage: node tools/ui-test.js [path to a folder that has node_modules/jsdom]
 const path = require("path"), fs = require("fs");
 const jsdomDir = process.argv[2] || process.env.JSDOM_DIR || path.join(__dirname, "..");
-const { JSDOM } = require(path.join(jsdomDir, "node_modules/jsdom"));
+const { JSDOM } = require(path.resolve(jsdomDir, "node_modules/jsdom"));
 const www = path.join(__dirname, "..", "www");
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok" : "FAIL", m); if (!c) fails++; };
