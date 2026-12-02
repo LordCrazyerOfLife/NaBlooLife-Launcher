@@ -1,14 +1,20 @@
 # NaBlooLife Launcher
 
-An Android app in the style of Aliucord Manager / Morphe Manager, for NaBlooLife:
+An Android app for installing NaBlooLife. It has one screen, **Home**:
 
-- **Home**: shows the installed game, checks the `latest` release of the game repo, downloads and installs or updates the APK.
-- **Mods**: a list of mods with switches (Strudel, Hydra, NaBlooLife-in-NaBlooLife, Scratch built in; add your own `.js` from a file or a link).
-- **Patch**: builds a copy of the game APK with the switched-on mods baked in, renames its package so it installs **next to** the normal game (own saves,
-  your normal game untouched), signs it, and opens the installer.
-- **Data**: the game's own files (needs the game's file-storage build; you allow access once in a normal Android prompt, no storage permission): switch **content packs and game mods** on or off, add the launcher's mods **into the game**, list, import and delete **saved lives**, back everything up, and open any setting file to edit it.
-- **Play**: runs the game inside the launcher with the switched-on mods injected on every start. Nothing to install.
-- **Settings**: game repository and tag, game address, an optional extra mod list (`catalog.json`).
+- **Pick a branch** of the game. The list shows every branch of `LordCrazyerOfLife/NaBlooLife-Overhaul` that has a built APK;
+  `main` (stable) is first.
+- **Download & install / Update / Switch to this branch**, **Open**, **Uninstall**.
+- Every branch installs as the same app (`com.nabloolife.overhaul`, same signing key), so switching branches keeps your saves.
+- Each branch's APK is downloaded once and kept under its own name (`NaBlooLife-<branch>.apk`); "Delete downloaded APKs" clears them.
+
+### Where the APKs come from
+The game repo's `Build APK` workflow builds every branch: `main` goes to the release tagged `latest`, any other branch to a
+pre-release tagged `branch-<name>` (lowercased; anything but `a-z 0-9 . _ -` becomes `-`). The launcher asks GitHub for the
+branches and releases and lists the branches whose release has an APK.
+
+The Mods, Patch, Data, Play and Settings screens were removed. The native plugin and the patcher are still in the build,
+unused by the screen, and can be removed later.
 
 ## How patching works
 `patcher/` is plain Java (no Android classes), so it is tested on a PC and then compiled into the app.
