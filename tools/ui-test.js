@@ -10,7 +10,15 @@ async function boot(opts = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(www, "index.html"), "utf8").replace(/<script src="app.js"><\/script>/, ""), { runScripts: "dangerously", url: "https://localhost/", pretendToBeVisual: true });
   const w = dom.window, calls = [], listeners = {};
   const state = Object.assign({ official: { installed: false }, patched: { installed: false }, files: [], free: 5e10, failDownload: false, failPatch: false }, opts);
+  const fs_ = state.shared = Object.assign({ access: false, exists: true, config: new Map(), saves: new Map() }, opts.shared || {});
   const plugin = {
+    sharedStatus: async () => ({ access: fs_.access, root: "/storage/emulated/0/NaBlooLife", exists: fs_.exists }),
+    requestSharedAccess: async () => { calls.push(["requestSharedAccess"]); },
+    sharedList: async () => ({ config: [...fs_.config].map(([name, v]) => ({ name, size: v.length, modified: 1 })), saves: [...fs_.saves].map(([name, v]) => ({ name, size: v.length, modified: 1, head: v.slice(0, 6000) })) }),
+    sharedRead: async ({ kind, name }) => { const m = kind === "save" ? fs_.saves : fs_.config; return { value: m.has(name) ? m.get(name) : null }; },
+    sharedWrite: async ({ kind, name, value }) => { (kind === "save" ? fs_.saves : fs_.config).set(name, value); calls.push(["sharedWrite", kind, name]); },
+    sharedDelete: async ({ kind, name }) => { (kind === "save" ? fs_.saves : fs_.config).delete(name); calls.push(["sharedDelete", kind, name]); },
+    sharedBackup: async () => { calls.push(["sharedBackup"]); return { name: "20260101-120000", path: "/storage/emulated/0/NaBlooLife/backups/20260101-120000" }; },
     getInstalled: async ({ package: p }) => (p === "com.nabloolife.overhaul" ? state.official : state.patched),
     fileInfo: async ({ name }) => { const f = state.files.find((x) => x.name === name); return f ? { exists: true, size: f.size, modified: f.modified || 0 } : { exists: false }; },
     listFiles: async () => ({ files: state.files }),
@@ -28,6 +36,7 @@ async function boot(opts = {}) {
   const fetches = [];
   w.fetch = async (u) => {
     fetches.push(String(u));
+    if (/^(mods\/|packs\.json)/.test(u)) { const f = path.join(www, u); return fs.existsSync(f) ? { ok: true, status: 200, text: async () => fs.readFileSync(f, "utf8"), json: async () => JSON.parse(fs.readFileSync(f, "utf8")) } : { ok: false, status: 404 }; }
     if (u === "catalog.json") return { ok: true, json: async () => JSON.parse(fs.readFileSync(path.join(www, "catalog.json"), "utf8")) };
     if (/api.github.com\/repos\/(.+)\/releases\/tags\//.test(u)) {
       if (opts.offline) throw new Error("offline");
@@ -131,6 +140,61 @@ async function boot(opts = {}) {
   ok(/Can't check for updates/.test(t.text()) && t.d.querySelector("[data-act=install]").disabled, "offline: says so and disables Install");
   t = await boot({ failPatch: true }); t.click('[data-tab="patch"]'); await wait(10); t.click("[data-act=build]"); await wait(300);
   ok(/Patching failed: nope/.test(t.d.querySelector("#toasts").textContent) && !t.d.querySelector("[data-act=install-patched]"), "error: a failed patch shows why and no Install button");
+
+  // ---- Data tab: the game's files
+  const life = (id, first, age, dead) => JSON.stringify({ nbl: 1, meta: { id, summary: { id, first, last: "Smith", age, country: "FR", dead, savedAt: 1700000000000 }, savedAt: 1 }, root: { $r: 0 }, objs: [{ $o: { id: id } }] });
+  t = await boot();
+  t.click('[data-tab="data"]'); await wait(60);
+  ok(/All files access/.test(t.text()) && !!t.d.querySelector("[data-act=allow-files]"), "data: without access it explains and offers 'Allow file access'");
+  t.click("[data-act=allow-files]"); await wait(20); ok(t.calls.some((c) => c[0] === "requestSharedAccess"), "data: Allow opens the permission screen");
+  t = await boot({ shared: { access: true, exists: false } }); t.click('[data-tab="data"]'); await wait(60);
+  ok(/Waiting for the game/.test(t.text()), "data: with access but no game folder yet it says to open the game once");
+
+  const sh = { access: true, exists: true, config: new Map([["modloader-enabled", '{"black-market":false}'], ["bitlifepp-lives-index", JSON.stringify([{ id: "L1", first: "Ana" }, { id: "L2", first: "Bo" }])], ["modloader-custom-sources", JSON.stringify([{ kind: "file", id: "custom:abc", name: "Someone's mod", code64: "YQ==", on: true }])], ["fl-era", "1800s"]]),
+    saves: new Map([["L1", life("L1", "Ana", 31, false)], ["L2", life("L2", "Bo", 80, true)]]) };
+  t = await boot({ shared: sh }); t.click('[data-tab="data"]'); await wait(80);
+  const packs = JSON.parse(fs.readFileSync(path.join(www, "packs.json"), "utf8")).packs;
+  ok(t.d.querySelectorAll("[data-pack]").length === packs.length && packs.length >= 30, "data: every content pack and game mod is listed (" + packs.length + ")");
+  ok(t.d.querySelector("#packcount").textContent === `${packs.length - 1} of ${packs.length} on` && !t.d.querySelector('[data-pack="black-market"]').checked && t.d.querySelector('[data-pack="rich-life"]').checked, "data: on/off read from the game's modloader-enabled file (missing = on)");
+  sh.config.set("modloader-enabled", '{"black-market":false,"edited-outside":true}');       // the game or the user changes the file meanwhile
+  const cb = t.d.querySelector('[data-pack="rich-life"]'); cb.checked = false; cb.dispatchEvent(new t.w.Event("change", { bubbles: true })); await wait(60);
+  const en = JSON.parse(sh.config.get("modloader-enabled"));
+  ok(en["rich-life"] === false && en["black-market"] === false && en["edited-outside"] === true, "data: switching a pack off writes it and keeps changes made elsewhere");
+  t.click("[data-act=packs-off]"); await wait(80);
+  const en2 = JSON.parse(sh.config.get("modloader-enabled"));
+  ok(packs.filter((p) => p.kind === "pack").every((p) => en2[p.id] === false) && !("cheat" in en2 && en2.cheat === false) && en2["edited-outside"] === true, "data: All off switches the content packs (not the game mods) and keeps other keys");
+  t.click("[data-act=packs-on]"); await wait(80); ok(packs.filter((p) => p.kind === "pack").every((p) => JSON.parse(sh.config.get("modloader-enabled"))[p.id] === true), "data: All on");
+  const find = t.d.querySelector("#packfind"); find.value = "chess"; find.dispatchEvent(new t.w.Event("input", { bubbles: true }));
+  ok([...t.d.querySelectorAll("#packlist .it")].filter((r) => !r.hidden).length >= 1 && [...t.d.querySelectorAll("#packlist .it")].filter((r) => !r.hidden).length < 5, "data: the search box filters the list");
+
+  // mods into the game (same format the game's own Custom Mod Sources screen writes)
+  const gm = t.d.querySelector('[data-gamemod="nabloolife-strudel"]'); gm.checked = true; gm.dispatchEvent(new t.w.Event("change", { bubbles: true })); await wait(150);
+  const src = JSON.parse(sh.config.get("modloader-custom-sources")); const e1 = src.find((x) => x.id === "launcher:nabloolife-strudel");
+  ok(e1 && e1.kind === "file" && e1.on === true && e1.name === "Strudel" && src.some((x) => x.id === "custom:abc"), "data: a bundled mod is added to the game's custom sources and the existing entry stays");
+  ok(Buffer.from(e1.code64, "base64").toString("utf8") === fs.readFileSync(path.join(www, "mods/nabloolife-strudel.js"), "utf8"), "data: the stored code is the mod, byte for byte (UTF-8 base64 like the game expects)");
+  const gm2 = t.d.querySelector('[data-gamemod="nabloolife-strudel"]'); gm2.checked = false; gm2.dispatchEvent(new t.w.Event("change", { bubbles: true })); await wait(100);
+  ok(!JSON.parse(sh.config.get("modloader-custom-sources")).some((x) => x.id === "launcher:nabloolife-strudel") && JSON.parse(sh.config.get("modloader-custom-sources")).length === 1, "data: switching it off removes only that entry");
+  const so = t.d.querySelector('[data-source="custom:abc"]'); so.checked = false; so.dispatchEvent(new t.w.Event("change", { bubbles: true })); await wait(60);
+  ok(JSON.parse(sh.config.get("modloader-custom-sources"))[0].on === false, "data: a mod added in the game can be switched off from here");
+  t.click("[data-act=rm-source]"); await wait(80); ok(JSON.parse(sh.config.get("modloader-custom-sources")).length === 0, "data: ... and removed");
+
+  // saves
+  ok(/Ana Smith/.test(t.text()) && /Bo Smith ✝/.test(t.text()) && /Age 31/.test(t.text()), "data: saved lives are listed with name, age and a mark for the dead (read from the file's meta)");
+  const delBtn = [...t.d.querySelectorAll("[data-act=del-save]")].find((b) => b.dataset.id === "L1"); delBtn.click(); await wait(100);
+  ok(!sh.saves.has("L1") && sh.saves.has("L2") && JSON.parse(sh.config.get("bitlifepp-lives-index")).map((x) => x.id).join() === "L2", "data: deleting a life removes its file and its entry in the game's lives index");
+  const imp = t.d.querySelector("#savepick"); const f = new t.w.File([life("L9", "Imported", 5, false)], "x.json"); Object.defineProperty(imp, "files", { value: [f], configurable: true }); imp.dispatchEvent(new t.w.Event("change", { bubbles: true })); await wait(150);
+  ok(sh.saves.has("L9") && JSON.parse(sh.config.get("bitlifepp-lives-index"))[0].first === "Imported" && /Imported Smith/.test(t.text()), "data: importing a life writes the file and adds it to the lives index");
+  const bad = new t.w.File(["not json"], "bad.json"); const imp2 = t.d.querySelector("#savepick"); Object.defineProperty(imp2, "files", { value: [bad], configurable: true }); imp2.dispatchEvent(new t.w.Event("change", { bubbles: true })); await wait(120);
+  ok(/not valid JSON/.test(t.d.querySelector("#toasts").textContent) && sh.saves.size === 2, "data: a bad file is refused with a message");
+  t.calls.length = 0; t.click("[data-act=backup]"); await wait(60); ok(t.calls.some((c) => c[0] === "sharedBackup") && /backups\/20260101-120000/.test(t.d.querySelector("#toasts").textContent), "data: Back up everything");
+
+  // raw files
+  ok(/fl-era/.test(t.text()) && /modloader-enabled/.test(t.text()), "data: every setting file is listed");
+  t.d.querySelectorAll("[data-act=edit-file]").forEach((b) => { if (b.dataset.key === "fl-era") b.click(); }); await wait(60);
+  const ta = t.d.querySelector(".modal textarea"); ok(ta && ta.value === "1800s", "data: opening a file shows its text");
+  ta.value = "1900s"; t.d.querySelector("[data-m=save]").click(); await wait(80); ok(sh.config.get("fl-era") === "1900s" && !t.d.querySelector(".modal"), "data: editing and saving writes the file");
+  t.d.querySelectorAll("[data-act=edit-file]").forEach((b) => { if (b.dataset.key === "fl-era") b.click(); }); await wait(60); t.d.querySelector("[data-m=del]").click(); await wait(80);
+  ok(!sh.config.has("fl-era"), "data: a setting file can be deleted");
 
   // ---- browser preview (no native app)
   const dom = new JSDOM(fs.readFileSync(path.join(www, "index.html"), "utf8").replace(/<script src="app.js"><\/script>/, ""), { runScripts: "dangerously", url: "https://localhost/" });

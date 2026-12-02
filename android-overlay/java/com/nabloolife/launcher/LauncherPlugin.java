@@ -9,6 +9,10 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.provider.Settings;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 
 import androidx.core.content.FileProvider;
 
@@ -254,5 +258,93 @@ public class LauncherPlugin extends Plugin {
     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     ctx().startActivity(i);
     call.resolve();
+  }
+
+  // ---- the shared NaBlooLife folder (the game keeps settings and saves there; see the game's storage-shim.js) --------------
+  private static boolean sharedAllowed() { return Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager(); }
+
+  private static File sharedRoot() { return new File(Environment.getExternalStorageDirectory(), "NaBlooLife"); }
+
+  @PluginMethod
+  public void sharedStatus(PluginCall call) {
+    JSObject r = new JSObject();
+    File root = sharedRoot();
+    r.put("access", sharedAllowed());
+    r.put("root", root.getAbsolutePath());
+    r.put("exists", new File(root, "config").isDirectory() || new File(root, "saves").isDirectory());
+    call.resolve(r);
+  }
+
+  @PluginMethod
+  public void requestSharedAccess(PluginCall call) {
+    if (Build.VERSION.SDK_INT < 30) { call.reject("Needs Android 11 or newer."); return; }
+    Intent i;
+    try { i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + ctx().getPackageName())); ctx().startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+    catch (Exception e) { i = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION); ctx().startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+    call.resolve();
+  }
+
+  private NblStorage shared(PluginCall call) {
+    if (!sharedAllowed()) { call.reject("Allow file access for the launcher first."); return null; }
+    return new NblStorage(sharedRoot());
+  }
+
+  private static JSArray infos(List<NblStorage.Info> l) {
+    JSArray a = new JSArray();
+    for (NblStorage.Info i : l) { JSObject o = new JSObject(); o.put("name", i.name); o.put("size", i.size); o.put("modified", i.modified); if (i.head != null) o.put("head", i.head); a.put(o); }
+    return a;
+  }
+
+  @PluginMethod
+  public void sharedList(PluginCall call) {
+    NblStorage s = shared(call);
+    if (s == null) return;
+    JSObject r = new JSObject();
+    r.put("config", infos(s.infoConfig()));
+    r.put("saves", infos(s.infoSaves(6000)));
+    r.put("root", s.root().getAbsolutePath());
+    call.resolve(r);
+  }
+
+  @PluginMethod
+  public void sharedRead(PluginCall call) {
+    NblStorage s = shared(call);
+    if (s == null) return;
+    String v = "save".equals(call.getString("kind")) ? s.liveGet(call.getString("name")) : s.getItem(call.getString("name"));
+    JSObject r = new JSObject();
+    r.put("value", v);                       // null when the file does not exist
+    call.resolve(r);
+  }
+
+  @PluginMethod
+  public void sharedWrite(PluginCall call) {
+    NblStorage s = shared(call);
+    if (s == null) return;
+    try {
+      if ("save".equals(call.getString("kind"))) s.livePut(call.getString("name"), call.getString("value", ""));
+      else s.setItem(call.getString("name"), call.getString("value", ""));
+      call.resolve();
+    } catch (Exception e) { call.reject("Could not write the file: " + e.getMessage()); }
+  }
+
+  @PluginMethod
+  public void sharedDelete(PluginCall call) {
+    NblStorage s = shared(call);
+    if (s == null) return;
+    if ("save".equals(call.getString("kind"))) s.liveDelete(call.getString("name")); else s.removeItem(call.getString("name"));
+    call.resolve();
+  }
+
+  @PluginMethod
+  public void sharedBackup(PluginCall call) {
+    NblStorage s = shared(call);
+    if (s == null) return;
+    try {
+      String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+      JSObject r = new JSObject();
+      r.put("name", s.backup(stamp));
+      r.put("path", new File(sharedRoot(), "backups/" + stamp).getAbsolutePath());
+      call.resolve(r);
+    } catch (Exception e) { call.reject("Backup failed: " + e.getMessage()); }
   }
 }

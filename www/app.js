@@ -37,7 +37,8 @@ window.addEventListener("error", (e) => {
     : { getInstalled: () => Promise.resolve({ installed: false }), fileInfo: () => Promise.resolve({ exists: false }), listFiles: () => Promise.resolve({ files: [] }),
         freeSpace: () => Promise.resolve({ free: 5e10, total: 1e11 }), addListener: () => ({ remove() {} }),
         download: none, patch: none, install: none, launch: none, uninstall: none, deleteFile: () => Promise.resolve(), saveMod: () => Promise.resolve(),
-        deleteMod: () => Promise.resolve(), openPlayer: none, canInstall: () => Promise.resolve({ allowed: true }) };
+        deleteMod: () => Promise.resolve(), openPlayer: none, canInstall: () => Promise.resolve({ allowed: true }),
+        sharedStatus: () => Promise.resolve({ access: false, root: "/storage/emulated/0/NaBlooLife", exists: false }), requestSharedAccess: none, sharedList: none, sharedRead: none, sharedWrite: none, sharedDelete: none, sharedBackup: none };
 
   // ---- state ---------------------------------------------------------------------------------------------------------------
   const S = {
@@ -45,6 +46,7 @@ window.addEventListener("error", (e) => {
     latest: null, latestErr: "", official: { installed: false }, patched: { installed: false },
     catalog: [], enabled: store.get("enabled", {}), custom: store.get("custom", []),
     busy: "", pct: 0, say: "", steps: [], result: null, files: [],
+    packs: [], shared: { access: false, root: "", exists: false, config: [], saves: [], enabled: {}, sources: [], err: "" },
   };
 
   // ---- data ----------------------------------------------------------------------------------------------------------------
@@ -56,6 +58,7 @@ window.addEventListener("error", (e) => {
       try { const r = (await (await fetch(url)).json()).mods || []; r.forEach((m) => { if (m.id && !list.some((x) => x.id === m.id)) list.push(Object.assign({ remote: true }, m)); }); } catch (e) { toast("Could not load the extra mod list.", "bad"); }
     }
     S.catalog = list.map((m) => Object.assign({ bundled: !m.url && !!m.file }, m));
+    try { S.packs = (await (await fetch("packs.json")).json()).packs || []; } catch (e) { S.packs = []; }
   }
   const allMods = () => S.catalog.concat(S.custom.map((m) => Object.assign({ custom: true }, m)));
   const enabledMods = () => allMods().filter((m) => S.enabled[m.id]);
@@ -77,7 +80,36 @@ window.addEventListener("error", (e) => {
     try { S.patched = await L.getInstalled({ package: PATCHED }); } catch (e) { S.patched = { installed: false }; }
   }
   async function loadFiles() { try { S.files = (await L.listFiles()).files || []; } catch (e) { S.files = []; } }
-  async function refresh() { await Promise.all([loadLatest(), loadInstalled(), loadFiles()]); render(); }
+  // ---- the shared NaBlooLife folder ------------------------------------------------------------------------------------
+  // The game keeps one file per setting (config/KEY.json, the value as the game wrote it) and one per saved life (saves/ID.json).
+  function extractMeta(head) {                     // the readable {"id":..,"summary":{..}} near the start of a save file
+    const i = String(head || "").indexOf('"meta":'); if (i < 0) return null;
+    const j = head.indexOf("{", i); if (j < 0) return null;
+    let depth = 0, str = false, esc = false;
+    for (let k = j; k < head.length; k++) {
+      const c = head[k];
+      if (str) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') str = false; }
+      else if (c === '"') str = true; else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) { try { return JSON.parse(head.slice(j, k + 1)); } catch (e) { return null; } }
+    }
+    return null;
+  }
+  const cfgGet = async (key, dflt) => { const r = await L.sharedRead({ kind: "config", name: key }); if (r.value == null) return dflt; try { return JSON.parse(r.value); } catch (e) { return dflt; } };
+  const cfgSet = (key, val) => L.sharedWrite({ kind: "config", name: key, value: JSON.stringify(val) });
+  async function loadShared() {
+    const sh = S.shared;
+    try {
+      const st = await L.sharedStatus();
+      Object.assign(sh, { access: !!st.access, root: st.root || "", exists: !!st.exists, err: "" });
+      if (!sh.access) { sh.config = []; sh.saves = []; return; }
+      const l = await L.sharedList();
+      sh.config = l.config || [];
+      sh.saves = (l.saves || []).map((f) => { const m = extractMeta(f.head) || {}; return { id: f.name, size: f.size, modified: f.modified, summary: m.summary || null }; });
+      const en = await cfgGet("modloader-enabled", {}); sh.enabled = en && typeof en === "object" ? en : {};
+      const src = await cfgGet("modloader-custom-sources", []); sh.sources = Array.isArray(src) ? src : [];
+    } catch (e) { sh.err = e.message || String(e); }
+  }
+  async function refresh() { await Promise.all([loadLatest(), loadInstalled(), loadFiles(), loadShared()]); render(); }
 
   const updateAvailable = () => S.official.installed && S.latest && S.latest.updated > (S.official.lastUpdate || 0) + 60000;
 
@@ -222,12 +254,109 @@ window.addEventListener("error", (e) => {
       <p class="small">Running ${native ? "inside the Android app" : "in a browser preview"}.</p></div>`;
   }
 
-  const TABS = { home, mods, patch, play: playTab, settings };
+
+  // ---- Data tab: the game's own files -----------------------------------------------------------------------------------
+  const b64 = (text) => { const bytes = new TextEncoder().encode(text); let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); };
+  const isPackOn = (id) => S.shared.enabled[id] !== false;                  // the game's rule: on unless set to false
+  const sourceOn = (x) => x.on !== false;
+  const gameMod = (m) => S.shared.sources.find((x) => x.id === "launcher:" + m.id);
+
+  function dataTab() {
+    const sh = S.shared;
+    if (!native) return notice();
+    if (!sh.access) {
+      return `<div class="card"><h3>Shared folder</h3>
+        <p>The game keeps its saves and settings as plain files in a folder called <code>NaBlooLife</code> on your phone. Give the launcher “All files access” and it can edit them: switch content packs on or off, add mods to the game, and back up or manage your saved lives.</p>
+        <p class="small">This needs the game from the file-storage build. Folder: <code>${esc(sh.root || "NaBlooLife")}</code></p>
+        <div class="btns"><button class="btn" data-act="allow-files">Allow file access</button></div></div>`;
+    }
+    if (!sh.exists && !sh.config.length && !sh.saves.length) {
+      return `<div class="card"><h3>Waiting for the game</h3><p>The game has not made its <code>NaBlooLife</code> folder yet. Open the game once (the file-storage build) and come back. If it asks to use the shared folder, say Allow.</p><div class="btns"><button class="btn alt" data-act="reload-shared">Check again</button></div></div>`;
+    }
+    const packs = S.packs, onCount = packs.filter((p) => isPackOn(p.id)).length;
+    const games = S.catalog.filter((m) => m.bundled || m.file);
+    const others = sh.sources.filter((x) => !String(x.id).startsWith("launcher:"));
+    return (sh.err ? `<div class="notice">${esc(sh.err)}</div>` : "") + `
+    <div class="card"><h3>Shared folder</h3><p><code>${esc(sh.root)}</code></p>
+      <p class="small">${sh.config.length} setting files · ${sh.saves.length} saved lives. Change things while the game is closed; it reads them when it starts.</p>
+      <div class="btns"><button class="btn alt" data-act="backup">Back up everything</button><button class="btn alt" data-act="reload-shared">Refresh</button></div></div>
+
+    <h2>Content packs &amp; game mods</h2>
+    <div class="card"><div class="row"><div class="grow"><b id="packcount">${onCount} of ${packs.length} on</b></div><button class="btn alt" data-act="packs-on">All on</button><button class="btn alt" data-act="packs-off">All off</button></div>
+      <input type="text" class="find" id="packfind" placeholder="Search" autocapitalize="off">
+      <div class="list" id="packlist">${packs.map((p) => `<div class="it" data-name="${esc((p.name + " " + p.id).toLowerCase())}"><div class="grow"><b>${esc(p.name)}</b><span>${esc(p.kind === "mod" ? "Game mod. " : "")}${esc(p.desc)}</span></div><label class="sw"><input type="checkbox" data-pack="${esc(p.id)}" ${isPackOn(p.id) ? "checked" : ""}><span></span></label></div>`).join("")}</div></div>
+
+    <h2>Mods in the game</h2>
+    <div class="card"><p class="small" style="margin-top:0">Switching one on puts it in the game's own Custom Mod Sources list. Switching it off removes it.</p>
+      <div class="list">${games.map((m) => `<div class="it"><div class="grow"><b>${esc(m.icon || "")} ${esc(m.name)}</b><span>${esc(m.desc || "")}</span></div><label class="sw"><input type="checkbox" data-gamemod="${esc(m.id)}" ${gameMod(m) && sourceOn(gameMod(m)) ? "checked" : ""}><span></span></label></div>`).join("")}
+      ${others.map((x) => `<div class="it"><div class="grow"><b>${esc(x.name || x.id)}</b><span>Added in the game</span></div><button class="btn bad" data-act="rm-source" data-id="${esc(x.id)}">Remove</button><label class="sw"><input type="checkbox" data-source="${esc(x.id)}" ${sourceOn(x) ? "checked" : ""}><span></span></label></div>`).join("")}</div></div>
+
+    <h2>Saved lives</h2>
+    <div class="card">${sh.saves.length ? `<div class="list">${sh.saves.map((v) => { const m = v.summary || {}; const name = m.first ? `${m.first} ${m.last || ""}`.trim() : v.id; return `<div class="it"><div class="grow"><b>${esc(name)}${m.dead ? " ✝" : ""}</b><span>${m.age != null ? "Age " + esc(m.age) + " · " : ""}${m.country ? esc(m.country) + " · " : ""}${mb(v.size)} · ${esc(when(m.savedAt || v.modified))}</span></div><button class="btn bad" data-act="del-save" data-id="${esc(v.id)}">Delete</button></div>`; }).join("")}</div>` : `<p>No saved lives yet.</p>`}
+      <div class="btns"><button class="btn alt" data-act="import-save">Import a life…</button></div><input id="savepick" type="file" accept=".json,application/json" hidden></div>
+
+    <h2>All setting files</h2>
+    <div class="card"><div class="list">${sh.config.map((f) => `<div class="it"><div class="grow"><b>${esc(f.name)}</b><span>${mb(f.size)}</span></div><button class="btn alt" data-act="edit-file" data-key="${esc(f.name)}">Open</button></div>`).join("") || "<p>No setting files yet.</p>"}</div></div>`;
+  }
+
+  const packBusy = { p: Promise.resolve() };
+  const queue = (fn) => (packBusy.p = packBusy.p.then(fn).catch((e) => toast(e.message || String(e), "bad")));
+  const setPacks = (mut) => queue(async () => {                   // always read the file first: never overwrite what the game or you changed
+    const cur = await cfgGet("modloader-enabled", {}); const m = cur && typeof cur === "object" ? cur : {};
+    mut(m); await cfgSet("modloader-enabled", m); S.shared.enabled = m;
+    const c = $("#packcount"); if (c) c.textContent = `${S.packs.filter((p) => isPackOn(p.id)).length} of ${S.packs.length} on`;
+  });
+  const setSources = (mut) => queue(async () => {
+    const cur = await cfgGet("modloader-custom-sources", []); const list = Array.isArray(cur) ? cur : [];
+    const next = await mut(list); await cfgSet("modloader-custom-sources", next); S.shared.sources = next;
+  });
+  async function setGameMod(id, on) {
+    const m = S.catalog.find((x) => x.id === id); if (!m) return;
+    const code = on ? await (async () => { const r = await fetch(m.file); if (!r.ok) throw new Error(`Could not read ${m.name} (${r.status}).`); return r.text(); })() : "";
+    await setSources(async (list) => { const rest = list.filter((x) => x.id !== "launcher:" + id); if (on) rest.push({ kind: "file", id: "launcher:" + id, name: m.name, code64: b64(code), on: true }); return rest; });
+    toast(on ? `${m.name} added to the game.` : `${m.name} removed.`, "ok");
+  }
+  const delSave = (id) => queue(async () => {
+    if (!confirm("Delete this life? It can't be undone. Back up first if you are unsure.")) return;
+    await L.sharedDelete({ kind: "save", name: id });
+    const idx = await cfgGet("bitlifepp-lives-index", []);
+    if (Array.isArray(idx)) await cfgSet("bitlifepp-lives-index", idx.filter((x) => x && x.id !== id));
+    await loadShared(); render(); toast("Deleted.");
+  });
+  const importSave = (text) => queue(async () => {
+    let j; try { j = JSON.parse(text); } catch (e) { throw new Error("That file is not valid JSON."); }
+    const id = j && (j.nbl === 1 ? j.meta && j.meta.id : j.id); const summary = j && (j.nbl === 1 ? j.meta && j.meta.summary : j.summary);
+    if (id == null) throw new Error("That file does not look like a NaBlooLife save.");
+    if (S.shared.saves.some((v) => v.id === String(id)) && !confirm("A life with this id is already saved. Replace it?")) return;
+    await L.sharedWrite({ kind: "save", name: String(id), value: text });
+    if (summary) { const idx = await cfgGet("bitlifepp-lives-index", []); const rest = (Array.isArray(idx) ? idx : []).filter((x) => x && x.id !== String(id)); rest.unshift(summary); await cfgSet("bitlifepp-lives-index", rest); }
+    await loadShared(); render(); toast("Life imported.", "ok");
+  });
+  async function editFile(key) {
+    const r = await L.sharedRead({ kind: "config", name: key }); const value = r.value == null ? "" : r.value;
+    const big = value.length > 400000;
+    const m = document.createElement("div"); m.className = "modal";
+    m.innerHTML = `<div><h3>${esc(key)}</h3><p class="small">${big ? "This file is large, so it is shown read-only. " : "Edit the text, then Save. "}Change files only while the game is closed.</p><textarea spellcheck="false" ${big ? "readonly" : ""}></textarea>
+      <div class="btns"><button class="btn" data-m="save" ${big ? "disabled" : ""}>Save</button><button class="btn bad" data-m="del">Delete file</button><button class="btn alt" data-m="x">Close</button></div></div>`;
+    m.querySelector("textarea").value = big ? value.slice(0, 20000) + "\n… (" + mb(value.length) + " in total)" : value;
+    document.body.appendChild(m);
+    m.addEventListener("click", async (e) => {
+      const a = e.target.closest("[data-m]"); if (!a && e.target !== m) return;
+      const k = a ? a.dataset.m : "x";
+      try {
+        if (k === "save") { await L.sharedWrite({ kind: "config", name: key, value: m.querySelector("textarea").value }); toast("Saved.", "ok"); }
+        if (k === "del") { if (!confirm("Delete this file? The game falls back to its default for this setting.")) return; await L.sharedDelete({ kind: "config", name: key }); toast("Deleted."); }
+      } catch (err) { return toast(err.message || String(err), "bad"); }
+      m.remove(); if (k !== "x") { await loadShared(); render(); }
+    });
+  }
+
+  const TABS = { home, mods, data: dataTab, patch, play: playTab, settings };
   function render() {
     $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === S.tab));
     $("#main").innerHTML = TABS[S.tab]();
   }
-  function go(tab) { S.tab = tab; store.set("tab", tab); render(); window.scrollTo(0, 0); }
+  function go(tab) { S.tab = tab; store.set("tab", tab); render(); window.scrollTo(0, 0); if (tab === "data" && native) loadShared().then(() => S.tab === "data" && render()); }
 
   // ---- events --------------------------------------------------------------------------------------------------------------
   document.addEventListener("click", (e) => {
@@ -248,6 +377,14 @@ window.addEventListener("error", (e) => {
     if (act === "play") return play(true);
     if (act === "play-plain") return play(false);
     if (act === "clear-cache") return L.deleteFile({}).then(() => refresh()).then(() => toast("Downloads deleted."));
+    if (act === "allow-files") return L.requestSharedAccess().catch((e) => toast(e.message, "bad"));
+    if (act === "reload-shared") return loadShared().then(render);
+    if (act === "backup") return L.sharedBackup().then((r) => toast("Backed up to " + r.path, "ok")).catch((e) => toast(e.message || String(e), "bad"));
+    if (act === "packs-on" || act === "packs-off") { const on = act === "packs-on"; return setPacks((m) => S.packs.filter((p) => p.kind === "pack").forEach((p) => (m[p.id] = on))).then(render); }
+    if (act === "rm-source") return setSources((l) => l.filter((x) => x.id !== a.dataset.id)).then(render);
+    if (act === "del-save") return delSave(a.dataset.id);
+    if (act === "import-save") return $("#savepick").click();
+    if (act === "edit-file") return editFile(a.dataset.key).catch((e) => toast(e.message || String(e), "bad"));
     if (act === "add-file") return $("#filepick").click();
     if (act === "add-url") return addUrl();
     if (act === "rm-mod") return removeCustom(a.dataset.id);
@@ -257,9 +394,21 @@ window.addEventListener("error", (e) => {
     }
     if (act === "reset-settings") { store.set("cfg", {}); toast("Reset."); return loadCatalog().then(refresh); }
   });
+  document.addEventListener("input", (e) => {
+    if (e.target.id !== "packfind") return;
+    const q = e.target.value.toLowerCase().trim();
+    $$("#packlist .it").forEach((r) => { r.hidden = !!q && !r.dataset.name.includes(q); });
+  });
   document.addEventListener("change", (e) => {
     const m = e.target.closest("[data-mod]");
     if (m) { S.enabled[m.dataset.mod] = m.checked; store.set("enabled", S.enabled); const k = $("#main > p.small"); if (k) { const all = allMods(); k.innerHTML = `${enabledMods().length} of ${all.length} switched on. These are used by <b>Patch</b> and <b>Play</b>.`; } return; }
+    const pk = e.target.closest("[data-pack]");
+    if (pk) { const id = pk.dataset.pack, on = pk.checked; return void setPacks((m) => { m[id] = on; }); }
+    const gm = e.target.closest("[data-gamemod]");
+    if (gm) { const id = gm.dataset.gamemod, on = gm.checked; return void setGameMod(id, on).catch((err) => { gm.checked = !on; toast(err.message || String(err), "bad"); }); }
+    const so = e.target.closest("[data-source]");
+    if (so) { const id = so.dataset.source, on = so.checked; return void setSources((l) => l.map((x) => (x.id === id ? Object.assign({}, x, { on }) : x))); }
+    if (e.target.id === "savepick" && e.target.files[0]) { const f = e.target.files[0], r = new FileReader(); r.onload = () => importSave(String(r.result)); r.readAsText(f); e.target.value = ""; return; }
     const c = e.target.closest("[data-cfg]");
     if (c) { store.set("cfg", Object.assign({}, cfg(), { [c.dataset.cfg]: c.checked })); return render(); }
     if (e.target.id === "filepick" && e.target.files[0]) {
