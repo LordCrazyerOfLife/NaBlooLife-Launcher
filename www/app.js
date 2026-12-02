@@ -210,7 +210,7 @@
       <label class="f">Extra mod list address (optional)</label><input type="url" id="s-cat" value="${esc(c.catalogUrl)}" placeholder="https://…/catalog.json" autocapitalize="off">
       <div class="btns"><button class="btn" data-act="save-settings">Save</button><button class="btn alt" data-act="reset-settings">Reset</button></div></div>
     <div class="card"><h3>About</h3>
-      <p>NaBlooLife Launcher ${VERSION}</p>
+      <p>NaBlooLife Launcher ${VERSION}<br><span class="small">by Legally Distinct Studios</span></p>
       <p class="small">Patched copies are signed with the launcher's own key, so a later patch can update an earlier one. The patched app id is <code>${PATCHED}</code>.</p>
       <p class="small">Running ${native ? "inside the Android app" : "in a browser preview"}.</p></div>`;
   }
